@@ -1,119 +1,161 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { connectDB } from "@/lib/mongodb";
 import Interview from "@/models/Interview";
-import { getUserIdFromToken } from "@/lib/auth";
+import { withAuth, withApiHandler } from "@/lib/api-wrapper";
 import { generateInterviewFeedback } from "@/lib/gemini";
+import { logger } from "@/lib/logger";
+import { interviewParamsSchema, safeValidate } from "@/lib/validation";
+import { cache, getCacheKey } from "@/lib/performance";
 
 export async function POST(
-  req: Request,
-  { params }: { params: { id: string } }
+  request: NextRequest,
+  { params }: { params: Promise<{ id: string }> }
 ) {
-  try {
-    // const { id } = params;
+  // Await params as required by Next.js 15+
+  const resolvedParams = await params;
+  
+  return withApiHandler(async (req: NextRequest, context: { params?: any; user?: any }) => {
+    const operation = 'Complete Interview';
+    const { user } = context;
+    logger.info(`${operation} started`, { userId: user.id });
+    
+    try {
+      // Validate params
+      const paramsValidation = safeValidate(interviewParamsSchema, resolvedParams);
+    if (!paramsValidation.success) {
+      return NextResponse.json(
+        { error: 'Invalid interview ID', details: paramsValidation.details },
+        { status: 400 }
+      );
+    }
+    
+    const { id } = paramsValidation.data;
+    logger.debug('Completing interview', { interviewId: id, userId: user.id });
+
     await connectDB();
 
-    // get token from authorization header
-    const authHeader = req.headers.get("Authorization");
-    const token = authHeader?.startsWith("Bearer ")
-      ? authHeader.substring(7)
-      : null;
-
-    if (!token) {
-      return NextResponse.json({ message: "Unauthorized" }, { status: 401 });
-    }
-
-    // get user id from token
-    const userId = getUserIdFromToken(token);
-
-    // get interview id from params
-    const interviewId = params.id;
-    console.log(`Completing interview: ${interviewId}`);
-
-    //find the interview
-    const interview = await Interview.findById(interviewId);
+    // Find the interview
+    const interview = await Interview.findById(id);
     if (!interview) {
+      logger.warn('Interview not found for completion', { interviewId: id, userId: user.id });
       return NextResponse.json(
-        { message: "Interview not found" },
+        { error: "Interview not found" },
         { status: 404 }
       );
     }
 
-    // verify that the interview belongs to the user
-    if (interview.user.toString() !== userId) {
-      return NextResponse.json({ message: "Unauthorized" }, { status: 401 });
+    // Verify that the interview belongs to the user
+    if (interview.user.toString() !== user.id) {
+      logger.warn('Unauthorized interview completion attempt', { 
+        interviewId: id, 
+        userId: user.id, 
+        interviewUserId: interview.user.toString() 
+      });
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    // check if all questions have answers
+    // Check if already completed
+    if (interview.status === 'completed') {
+      logger.info('Interview already completed', { interviewId: id });
+      return NextResponse.json(
+        {
+          message: "Interview already completed",
+          interview: {
+            _id: interview._id,
+            jobRole: interview.jobRole,
+            techStack: interview.techStack,
+            yearsOfExperience: interview.yearsOfExperience,
+            questions: interview.questions,
+            overallScore: interview.overallScore,
+            status: interview.status,
+            feedback: interview.feedback,
+            createdAt: interview.createdAt,
+            completedAt: interview.completedAt,
+          },
+        },
+        { status: 200 }
+      );
+    }
+
+    // Check if all questions have been answered
     const unansweredQuestions = interview.questions.filter(
       (q: any) => !q.answer || q.answer.trim() === ""
     );
+
     if (unansweredQuestions.length > 0) {
+      logger.warn('Attempt to complete interview with unanswered questions', {
+        interviewId: id,
+        unansweredCount: unansweredQuestions.length
+      });
       return NextResponse.json(
         {
-          message:
-            "All questions must be answered before completing the interview",
+          error: "Please answer all questions before completing the interview",
           unansweredCount: unansweredQuestions.length,
         },
         { status: 400 }
       );
     }
 
-    // calculate the overall score based on the individual question scores
-    const totalQuestions = interview.questions.length;
-    let answeredQuestions = 0;
-    let totalScore = 0;
-
-    for (const question of interview.questions) {
-      if (question.answer && question.analysis && question.analysis.score) {
-        totalScore += question.analysis.score;
-        answeredQuestions++;
-      }
+    // Generate overall feedback using Gemini
+    try {
+      logger.debug('Generating interview feedback', { interviewId: id });
+      const feedback = await generateInterviewFeedback(interview);
+      interview.feedback = feedback;
+      logger.info('Feedback generated successfully', { interviewId: id });
+    } catch (feedbackError) {
+      logger.error('Error generating feedback', feedbackError, { interviewId: id });
+      // Continue without feedback if generation fails
+      interview.feedback = {
+        overallFeedback: "Interview completed successfully. Individual question feedback is available in the analysis.",
+        strengths: ["Completed all questions"],
+        areasForImprovement: ["Review individual question feedback for specific areas"],
+        nextSteps: ["Continue practicing with more interviews"]
+      };
     }
 
-    // calculate the average score
-    const overallScore =
-      answeredQuestions > 0 ? Math.round(totalScore / answeredQuestions) : 0;
-    console.log(
-      `Generating feedback for interview with overall score: ${overallScore}`
-    );
-
-    // generate overall feedback using gemini
-    const feedback = await generateInterviewFeedback(interview);
-    console.log("Feedback generated successfully");
-
-    // update the interview with the overall score and feedback
-    interview.overallScore = overallScore;
-    interview.feedback = feedback;
+    // Mark the interview as completed
     interview.status = "completed";
     interview.completedAt = new Date();
 
+    // Save the updated interview
     await interview.save();
-    console.log("interview marked as completed");
+    
+    // Clear cache for this interview
+    const cacheKey = getCacheKey.interview(id, user.id);
+    cache.delete(cacheKey);
 
-    // get the updated interview
-    const updatedInterview = await Interview.findById(interviewId);
-    if (!updatedInterview) {
-      return NextResponse.json(
-        { message: "Interview not found after completion" },
-        { status: 404 }
-      );
-    }
+    logger.info('Interview completed successfully', { 
+      interviewId: id, 
+      overallScore: interview.overallScore 
+    });
 
-    // return a simplified response
     return NextResponse.json(
       {
         message: "Interview completed successfully",
-        success: true,
-        interviewId: updatedInterview._id,
-        status: "completed",
-        redirectUrl: `/interview/${updatedInterview._id}/results`,
+        interview: {
+          _id: interview._id,
+          jobRole: interview.jobRole,
+          techStack: interview.techStack,
+          yearsOfExperience: interview.yearsOfExperience,
+          questions: interview.questions,
+          overallScore: interview.overallScore,
+          status: interview.status,
+          feedback: interview.feedback,
+          createdAt: interview.createdAt,
+          completedAt: interview.completedAt,
+        },
       },
       { status: 200 }
     );
   } catch (error) {
+    logger.error(`${operation} failed`, error, { userId: user.id });
+    
     return NextResponse.json(
-      { message: "Internal server error", error: String(error) },
+      {
+        error: "Internal server error",
+      },
       { status: 500 }
     );
   }
+}, { requireAuth: true, rateLimit: 'api' })(request, { params: resolvedParams });
 }

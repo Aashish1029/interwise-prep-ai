@@ -2,6 +2,7 @@
 import { useState } from "react";
 import FormFeature from "../small-components/FormFeature";
 import InterviwFormInputs from "../small-components/InterviwFormInputs";
+import { useAuth } from "@/context/AuthContext";
 
 interface NewInterviewFormProps {
   onClose: () => void;
@@ -12,6 +13,7 @@ const NewInterviewForm = ({
   onClose,
   onStartInterview,
 }: NewInterviewFormProps) => {
+  const { isAuthenticated, isLoading: authLoading } = useAuth();
   const [jobRole, setJobRole] = useState("");
   const [techStack, setTechStack] = useState("");
   const [yearsOfExperience, setYearsOfExperience] = useState<number>(0);
@@ -26,6 +28,23 @@ const NewInterviewForm = ({
     setError("");
     setFileError("");
     setApiWarning("");
+
+    // Basic form validation
+    if (!jobRole.trim()) {
+      setError('Job role is required');
+      return;
+    }
+    
+    if (!techStack.trim()) {
+      setError('Tech stack is required');
+      return;
+    }
+
+    // Check if still loading auth state
+    if (authLoading) {
+      setError("Please wait for authentication to complete");
+      return;
+    }
 
     // file size and file validation
     const MAX_FILE_SIZE = 5 * 1024 * 1024; // 5mb
@@ -54,18 +73,14 @@ const NewInterviewForm = ({
     }
 
     try {
-      //get token from local storage
-      const token = localStorage.getItem("auth_token");
-
-      if (!token) {
-        throw new Error("Authenticaton token not found");
+      // Check if user is authenticated
+      if (!isAuthenticated) {
+        throw new Error("User not authenticated");
       }
 
       const response = await fetch("/api/interview", {
         method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
+        credentials: 'include', // Important for session cookies
         body: formData,
       });
 
@@ -86,7 +101,10 @@ const NewInterviewForm = ({
         setApiWarning(data.message);
       }
 
-      onStartInterview(data.interview);
+      // Small delay to ensure database write completes
+      setTimeout(() => {
+        onStartInterview(data.interview);
+      }, 100);
     } catch (error: any) {
       console.error("Error starting interview: ", error);
       setError(error.message || "An error occurred while starting interview");
@@ -200,14 +218,20 @@ const NewInterviewForm = ({
           <div className="flex w-full gap-2 mt-4">
             <button
               type="submit"
-              disabled={isSubmitting}
+              disabled={isSubmitting || authLoading || !isAuthenticated}
               className={`px-4 w-full py-2 rounded-md shadow-sm text-sm font-medium cursor-pointer transition-all duration-300 text-white ${
-                isSubmitting
-                  ? "bg-[#984CFF]"
+                isSubmitting || authLoading || !isAuthenticated
+                  ? "bg-gray-500 cursor-not-allowed"
                   : "bg-[#984CFF] hover:bg-[#974cffba]"
               }`}
             >
-              {isSubmitting ? "Creating..." : "Start Interview"}
+              {authLoading
+                ? "Loading..."
+                : isSubmitting
+                ? "Creating..."
+                : !isAuthenticated
+                ? "Please log in"
+                : "Start Interview"}
             </button>
 
             <button

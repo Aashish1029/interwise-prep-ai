@@ -11,15 +11,18 @@ const UserSchema = new mongoose.Schema(
       required: true,
       unique: true,
     },
-    password: {
-      type: String,
-      required: true,
-      minLength: 8,
+    emailVerified: {
+      type: Boolean,
+      default: false,
     },
+    image: {
+      type: String,
+      required: false,
+    }
   },
   { timestamps: true }
 );
 
-const User = mongoose.model("User", UserSchema);
+const User = mongoose.models.User || mongoose.model("User", UserSchema);
 
 export default User;

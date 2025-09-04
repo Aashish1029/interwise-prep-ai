@@ -73,6 +73,20 @@ const interviewSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+// Performance indexes for scalability
+interviewSchema.index({ user: 1, createdAt: -1 }); // For user's interviews sorted by creation date
+interviewSchema.index({ user: 1, status: 1 }); // For filtering by user and status
+interviewSchema.index({ status: 1, createdAt: -1 }); // For admin queries
+interviewSchema.index({ jobRole: 1, techStack: 1 }); // For analytics queries
+interviewSchema.index({ completedAt: 1 }); // For completion analytics
+interviewSchema.index({ overallScore: 1 }); // For score analytics
+
+// Compound index for efficient user queries
+interviewSchema.index({ user: 1, status: 1, createdAt: -1 });
+
+// Text index for search functionality (if needed in future)
+// interviewSchema.index({ jobRole: 'text', 'techStack': 'text' });
+
 const Interview =
   mongoose.models.Interview || mongoose.model("Interview", interviewSchema);
 export default Interview;

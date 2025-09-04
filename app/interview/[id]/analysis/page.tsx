@@ -10,6 +10,7 @@ import QuizAndAnswer from "@/components/AnalysisPage/QuizAndAnswer";
 import AnswerAnalysis from "@/components/AnalysisPage/AnswerAnalysis";
 import PreviousNextBtn from "@/components/AnalysisPage/PreviousNextBtn";
 import InterviewNav from "@/components/interview/InterviewNav";
+import { useAuth } from "@/context/AuthContext";
 
 interface AnalysisProps {
   params: {
@@ -23,6 +24,7 @@ export default function AnalysisPage({ params }: AnalysisProps) {
   const interviewId = unwrappedParams.id;
 
   const router = useRouter();
+  const { isAuthenticated, isLoading: authLoading } = useAuth();
   const [interview, setInterview] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -31,20 +33,16 @@ export default function AnalysisPage({ params }: AnalysisProps) {
   useEffect(() => {
     //fetch interview data
     const fetchInterview = async () => {
-      // get token from localstorage
       try {
-        const token = localStorage.getItem("auth_token");
-
-        if (!token) {
+        // Check if user is authenticated
+        if (!isAuthenticated) {
           router.push("/login");
           return;
         }
 
         // fetch interview
         const response = await fetch(`/api/interview/${interviewId}`, {
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
+          credentials: 'include', // Use session cookies
           // add cache: 'no-store' to prevent caching
           cache: "no-store",
         });

@@ -15,17 +15,17 @@ const UserProfile = () => {
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
       const target = event.target as HTMLElement;
-      if (!target.closest('.user-profile-dropdown')) {
+      if (!target.closest(".user-profile-dropdown")) {
         setOpen(false);
       }
     };
 
     if (open) {
-      document.addEventListener('mousedown', handleClickOutside);
+      document.addEventListener("mousedown", handleClickOutside);
     }
 
     return () => {
-      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener("mousedown", handleClickOutside);
     };
   }, [open]);
 
@@ -39,11 +39,11 @@ const UserProfile = () => {
       >
         <div className="flex items-center gap-2">
           <div className="w-10 h-10 max-sm:w-8 max-sm:h-8 flex items-center justify-center rounded-full bg-zinc-700">
-            {userData.avatar ? (
+            {userData.image ? (
               <Image
                 width={40}
                 height={40}
-                src={userData.avatar}
+                src={userData.image}
                 alt="user-avatar"
                 className="rounded-full"
               />
@@ -59,7 +59,9 @@ const UserProfile = () => {
 
           <div className="text-white flex flex-col pr-6 -space-y-1">
             <span className="font-medium max-sm:text-xs">{userData.name}</span>
-            <span className="text-xs max-sm:text-[10px] text-zinc-400">{userData.email}</span>
+            <span className="text-xs max-sm:text-[10px] text-zinc-400">
+              {userData.email}
+            </span>
           </div>
         </div>
       </div>

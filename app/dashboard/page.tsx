@@ -5,30 +5,35 @@ import { useRouter } from "next/navigation";
 import InterviewList from "@/components/interview/InterviewList";
 import Loader from "@/components/Loader";
 import InterviewBtn from "@/components/interview/InterviewBtn";
+import { useAuth } from "@/context/AuthContext";
 // import Button from '@/components/Button';
 
 const Dashboard = () => {
   const router = useRouter();
-  const [isLoading, setIsLoading] = useState(false);
+  const { isAuthenticated, isLoading: authLoading, userData } = useAuth();
+  const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
-    const token = localStorage.getItem("auth_token");
-
-    if (!token) {
-      router.push("/login");
-    } else {
-      try {
-        setIsLoading(false);
-      } catch (error) {
-        console.error("Error parsing user data:", error);
+    if (!authLoading) {
+      if (!isAuthenticated) {
+        // Add small delay to prevent rapid redirects
+        setTimeout(() => {
+          router.push("/login");
+        }, 100);
+      } else {
         setIsLoading(false);
       }
     }
-  }, [router]);
+  }, [isAuthenticated, authLoading, router]);
 
   // loader
-  if (isLoading) {
+  if (authLoading || isLoading) {
     return <Loader />;
+  }
+
+  // If not authenticated, don't render dashboard content
+  if (!isAuthenticated) {
+    return null;
   }
 
   const handleCreateInterview = () => {
@@ -41,7 +46,7 @@ const Dashboard = () => {
         <div className="flex items-center justify-between w-full max-sm:flex-col max-sm:text-center">
           <div>
             <h1 className="text-3xl font-bold text-white sm:mb-2">
-              Your Interviews
+              {userData?.name ? `Welcome, ${userData.name}!` : 'Your Interviews'}
             </h1>
             <p className="text-gray-500 max-sm:text-sm">
               Practice your interview skills with AI-powered feedback

@@ -5,6 +5,7 @@ import Loader from "@/components/Loader";
 import ErrorInterview from "@/components/errors/ErrorInterview";
 import InterviewSession from "@/components/interviewSession/InterviewSession";
 import InterviewNav from "@/components/interview/InterviewNav";
+import { useAuth } from "@/context/AuthContext";
 
 interface InterviewPageProps {
   params: {
@@ -47,6 +48,7 @@ export default function InterviewPage({ params }: InterviewPageProps) {
   const interviewId = unwrappedParams.id;
 
   const router = useRouter();
+  const { isAuthenticated, isLoading: authLoading } = useAuth();
   const [interview, setInterview] = useState<Interview | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -54,26 +56,24 @@ export default function InterviewPage({ params }: InterviewPageProps) {
   useEffect(() => {
     const fetchInterview = async () => {
       try {
-        // get token from local storage
-        const token = localStorage.getItem("auth_token");
-
-        if (!token) {
+        // Check if user is authenticated
+        if (!isAuthenticated) {
           router.push("/login");
           return;
         }
 
         const response = await fetch(`/api/interview/${interviewId}`, {
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
+          credentials: 'include', // Use session cookies instead of JWT
         });
 
         if (!response.ok) {
-          throw new Error("Failed to fetch interviews");
+          if (response.status === 404) {
+            throw new Error("Interview not found");
+          }
+          throw new Error("Failed to fetch interview");
         }
 
         const data = await response.json();
-        // console.log(data);
         setInterview(data.interview);
 
         // if interview is completed, redirect to result page
@@ -82,14 +82,22 @@ export default function InterviewPage({ params }: InterviewPageProps) {
           return;
         }
       } catch (error) {
-        setError("Failed to load interviews. Please try again later");
+        console.error('Error fetching interview:', error);
+        setError(error instanceof Error ? error.message : "Failed to load interview. Please try again later");
       } finally {
         setLoading(false);
       }
     };
 
-    fetchInterview();
-  }, [interviewId, router]);
+    // Only fetch if auth is loaded and user is authenticated
+    if (!authLoading) {
+      if (isAuthenticated) {
+        fetchInterview();
+      } else {
+        router.push("/login");
+      }
+    }
+  }, [interviewId, router, isAuthenticated, authLoading]);
 
   // function to update the interview data when an answer is submitted
   const handleInterviewUpdate = (updatedInterview: Interview) => {
@@ -102,7 +110,7 @@ export default function InterviewPage({ params }: InterviewPageProps) {
     }
   };
 
-  if (loading) {
+  if (authLoading || loading) {
     return <Loader />;
   }
 

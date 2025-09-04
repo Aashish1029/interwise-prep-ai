@@ -10,11 +10,13 @@ import {
 import PrevNextBtn from "./PrevNextBtn";
 import RecordingBtn from "./RecordingBtn";
 import { Mic, Sparkles, Lightbulb, Zap, CheckCircle2 } from "lucide-react";
+import { useAuth } from "@/context/AuthContext";
 
 export default function InterviewSession({
   interview,
   onInterviewUpdate,
 }: InterviewSessionProps) {
+  const { isAuthenticated } = useAuth();
   const [currentIndex, setCurrentIndex] = useState(0);
   const [userAnswer, setUserAnswer] = useState("");
   const [isRecording, setIsRecording] = useState(false);
@@ -80,6 +82,34 @@ export default function InterviewSession({
     }
   }, [currentIndex, interview]);
 
+  // Check microphone permission status on mount
+  useEffect(() => {
+    const checkMicrophonePermission = async () => {
+      try {
+        // First check if browser supports getUserMedia
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          setError('Your browser does not support microphone access. Please use Chrome, Firefox, or Edge.');
+          return;
+        }
+
+        const permissionStatus = await navigator.permissions.query({ name: 'microphone' as PermissionName });
+        console.log('Microphone permission status:', permissionStatus.state);
+        
+        if (permissionStatus.state === 'denied') {
+          setError('Microphone access is blocked. Please enable microphone permissions in your browser settings.');
+        } else if (permissionStatus.state === 'prompt') {
+          console.log('Microphone permission will be requested when needed');
+        } else if (permissionStatus.state === 'granted') {
+          console.log('Microphone permission already granted');
+        }
+      } catch (error) {
+        console.log('Permission API not supported, will request permission when needed');
+      }
+    };
+    
+    checkMicrophonePermission();
+  }, []);
+
   // clean up speech recoginiton on unmount
   useEffect(() => {
     return () => {
@@ -106,13 +136,68 @@ export default function InterviewSession({
     startRecording();
   };
 
-  const startRecording = () => {
+  // Request microphone permission first
+  const requestMicrophonePermission = async (): Promise<boolean> => {
     try {
+      // Check if browser supports getUserMedia
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        throw new Error('Your browser does not support microphone access. Please use Chrome, Firefox, or Edge.');
+      }
+
+      const stream = await navigator.mediaDevices.getUserMedia({ 
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true
+        } 
+      });
+      // Stop the stream immediately since we only need permission
+      stream.getTracks().forEach(track => {
+        track.stop();
+      });
+      console.log('Microphone permission granted successfully');
+      return true;
+    } catch (error: any) {
+      console.error('Microphone permission denied:', error);
+      
+      let errorMessage = 'Microphone access denied. ';
+      if (error.name === 'NotAllowedError') {
+        errorMessage += 'Please click "Allow" when prompted for microphone access, or check your browser settings.';
+      } else if (error.name === 'NotFoundError') {
+        errorMessage += 'No microphone found. Please connect a microphone and try again.';
+      } else if (error.name === 'NotReadableError') {
+        errorMessage += 'Microphone is already in use by another application.';
+      } else {
+        errorMessage += error.message || 'Unknown error occurred.';
+      }
+      
+      setError(errorMessage);
+      return false;
+    }
+  };
+
+  const startRecording = async () => {
+    try {
+      // Check if microphone permission is granted
+      const hasPermission = await requestMicrophonePermission();
+      if (!hasPermission) {
+        setError(
+          "Microphone access denied. Please enable microphone permissions in your browser settings and try again."
+        );
+        return;
+      }
+
+      // Check if we're in the browser environment
+      if (typeof window === 'undefined') {
+        setError("Speech recognition is only available in the browser.");
+        return;
+      }
+
       const SpeechRecognition =
-        window.SpeechRecognition || window.webkitSpeechRecognition;
+        (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
       if (!SpeechRecognition) {
         setError(
-          "Speech Recognition is not supported in your browser. Try using chrom or edge"
+          "Speech Recognition is not supported in your browser. Try using Chrome or Edge."
         );
         return;
       }
@@ -163,7 +248,35 @@ export default function InterviewSession({
 
       recognition.onerror = (event: ISpeechRecognitionErrorEvent) => {
         console.error("Speech recognition error:", event.error);
-        setError(`Speech recognition error: ${event.error}`);
+        
+        let errorMessage = "Speech recognition error: ";
+        switch (event.error) {
+          case 'not-allowed':
+            errorMessage = "Microphone access denied. Please allow microphone access in your browser and try again. You may need to refresh the page after granting permission.";
+            break;
+          case 'no-speech':
+            errorMessage = "No speech detected. Please speak clearly into your microphone and try again.";
+            break;
+          case 'audio-capture':
+            errorMessage = "Audio capture failed. Please check your microphone connection and ensure it's not being used by another application.";
+            break;
+          case 'network':
+            errorMessage = "Network error occurred. Please check your internet connection and try again.";
+            break;
+          case 'aborted':
+            errorMessage = "Speech recognition was aborted. Please try again.";
+            break;
+          case 'service-not-allowed':
+            errorMessage = "Speech recognition service is not allowed. Please enable it in your browser settings.";
+            break;
+          case 'language-not-supported':
+            errorMessage = "Language not supported. Please ensure your browser supports English speech recognition.";
+            break;
+          default:
+            errorMessage += event.error + ". Please try again or use the text input instead.";
+        }
+        
+        setError(errorMessage);
         stopRecording();
       };
 
@@ -271,11 +384,9 @@ export default function InterviewSession({
     try {
       setIsSubmitting(true);
 
-      // get token from localstorage
-      const token = localStorage.getItem("auth_token");
-
-      if (!token) {
-        throw new Error("Authentication token not found");
+      // Check if user is authenticated
+      if (!isAuthenticated) {
+        throw new Error("User not authenticated");
       }
 
       // update the interview session in database
@@ -283,8 +394,8 @@ export default function InterviewSession({
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
         },
+        credentials: 'include', // Use session cookies
         body: JSON.stringify({
           questionIndex: currentIndex,
           answer: trimmedAnswer,
@@ -326,10 +437,8 @@ export default function InterviewSession({
       }
 
       // get token from localstorage
-      const token = localStorage.getItem("auth_token");
-
-      if (!token) {
-        throw new Error("Authentication token not found");
+      if (!isAuthenticated) {
+        throw new Error("User not authenticated");
       }
 
       const trimmedAnswer = userAnswer.trim();
@@ -342,8 +451,8 @@ export default function InterviewSession({
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
         },
+        credentials: 'include', // Use session cookies
         body: JSON.stringify({
           questionIndex: currentIndex,
           answer: trimmedAnswer,
@@ -393,9 +502,7 @@ export default function InterviewSession({
             `/api/interview/${interview._id}/complete`,
             {
               method: "POST",
-              headers: {
-                Authorization: `Bearer ${token}`,
-              },
+              credentials: 'include', // Use session cookies
             }
           );
 
@@ -528,8 +635,23 @@ export default function InterviewSession({
             <div className="mt-3 text-sm text-center text-gray-500 dark:text-gray-400">
               {isRecording
                 ? "Speak clearly into your microphone. Your speech will be transcribed automatically."
-                : "Click the button above to start recording your answer."}
+                : "Click the button above to start recording your answer. Make sure to allow microphone access when prompted."}
             </div>
+            
+            {error && (
+              <div className="mt-3 p-3 text-sm text-red-400 bg-red-900/20 border border-red-700/30 rounded-lg">
+                <div className="font-medium mb-1">⚠️ Recording Issue</div>
+                <div>{error}</div>
+                {error.includes('denied') || error.includes('not-allowed') && (
+                  <div className="mt-2 text-xs text-gray-400">
+                    <strong>How to fix:</strong>
+                    <br />• Click the microphone icon in your browser's address bar
+                    <br />• Select "Allow" for microphone access
+                    <br />• Refresh the page and try again
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="border-t mt-6 border-[#b87a9c]/30">
               <h2 className="flex items-center gap-2 mt-7">
@@ -622,12 +744,6 @@ export default function InterviewSession({
                 <div className="p-2 mt-2 text-sm text-gray-300 bg-gray-700 rounded">
                   <span className="font-medium">Currently transcribing:</span>{" "}
                   {transcript}
-                </div>
-              )}
-
-              {error && (
-                <div className="p-2 mt-2 text-sm text-red-500 rounded bg-red-900/20">
-                  {error}
                 </div>
               )}
 

@@ -1,59 +1,80 @@
 "use client";
 import React, { createContext, useContext, useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
+import { useSession, signOut } from "@/lib/auth-client";
 
 interface User {
+  id: string;
   name: string;
   email: string;
-  avatar?: string;
+  image?: string;
+  emailVerified: boolean;
 }
 
-interface AuthContextType<T = User> {
+interface AuthContextType {
   isAuthenticated: boolean;
-  userData: T | null;
-  login: (token: string, userData: T) => void;
-  logout: () => void;
+  userData: User | null;
+  isLoading: boolean;
+  logout: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
+  const { data: session, isPending, error } = useSession();
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [userData, setUserData] = useState<User | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [hasMounted, setHasMounted] = useState(false);
   const router = useRouter();
 
+  // Prevent hydration mismatch
   useEffect(() => {
-    // Check for existing auth state on mount
-    const token = localStorage.getItem("auth_token");
-    const storedUserData = localStorage.getItem("user_data");
-
-    if (token && storedUserData) {
-      setIsAuthenticated(true);
-      try {
-        setUserData(JSON.parse(storedUserData));
-      } catch (error) {
-        console.error("Error parsing user data:", error);
-      }
-    }
+    setHasMounted(true);
   }, []);
 
-  const login = (token: string, userData: User) => {
-    localStorage.setItem("auth_token", token);
-    localStorage.setItem("user_data", JSON.stringify(userData));
-    setIsAuthenticated(true);
-    setUserData(userData);
-  };
+  useEffect(() => {
+    if (!isPending && hasMounted) {
+      if (session?.user) {
+        setIsAuthenticated(true);
+        setUserData({
+          id: session.user.id,
+          name: session.user.name,
+          email: session.user.email,
+          image: session.user.image,
+          emailVerified: session.user.emailVerified,
+        });
+      } else {
+        setIsAuthenticated(false);
+        setUserData(null);
+      }
+      setIsLoading(false);
+    }
+  }, [session, isPending, error, hasMounted]);
 
-  const logout = () => {
-    localStorage.removeItem("auth_token");
-    localStorage.removeItem("user_data");
-    setIsAuthenticated(false);
-    setUserData(null);
-    router.push("/login");
+  const logout = async () => {
+    try {
+      await signOut({
+        fetchOptions: {
+          onSuccess: () => {
+            setIsAuthenticated(false);
+            setUserData(null);
+            router.push("/login");
+          },
+        },
+      });
+    } catch (error) {
+      console.error("Logout error:", error);
+    }
   };
 
   return (
-    <AuthContext.Provider value={{ isAuthenticated, userData, login, logout }}>
+    <AuthContext.Provider value={{ 
+      isAuthenticated: hasMounted ? isAuthenticated : false, 
+      userData: hasMounted ? userData : null, 
+      isLoading: !hasMounted || isLoading, 
+      logout 
+    }}>
       {children}
     </AuthContext.Provider>
   );

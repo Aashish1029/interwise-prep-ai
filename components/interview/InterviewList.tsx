@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Loader from "../Loader";
 import ContinueBtn from "./ContinueBtn";
+import { useAuth } from "@/context/AuthContext";
 
 interface Interview {
   _id: string;
@@ -16,6 +17,7 @@ interface Interview {
 
 export default function InterviewList() {
   const router = useRouter();
+  const { isAuthenticated, isLoading: authLoading } = useAuth();
   const [interviews, setInterviews] = useState<Interview[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -23,17 +25,13 @@ export default function InterviewList() {
   useEffect(() => {
     const fetchInterviews = async () => {
       try {
-        // get token from local storage
-        const token = localStorage.getItem("auth_token");
-
-        if (!token) {
-          throw new Error("Authentication token not found");
+        // Check if user is authenticated
+        if (!isAuthenticated) {
+          throw new Error("User not authenticated");
         }
 
         const response = await fetch("/api/interview/user", {
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
+          credentials: 'include', // Important for session cookies
         });
 
         if (!response.ok) {
@@ -41,7 +39,6 @@ export default function InterviewList() {
         }
 
         const data = await response.json();
-        // console.log(data);
         setInterviews(data.interviews || []);
       } catch (error) {
         console.error("error fetching interviews: ", error);
@@ -51,8 +48,16 @@ export default function InterviewList() {
       }
     };
 
-    fetchInterviews();
-  }, []);
+    // Only fetch if auth is not loading and user is authenticated
+    if (!authLoading) {
+      if (isAuthenticated) {
+        fetchInterviews();
+      } else {
+        setLoading(false);
+        setError("Please log in to view your interviews");
+      }
+    }
+  }, [isAuthenticated, authLoading]);
 
   const getStatusBadge = (status: string) => {
     switch (status) {
@@ -89,7 +94,7 @@ export default function InterviewList() {
     router.push(`/interview/${id}/analysis`);
   };
 
-  if (loading) {
+  if (authLoading || loading) {
     return <Loader />;
   }
 

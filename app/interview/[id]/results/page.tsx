@@ -10,6 +10,7 @@ import InterviewDetails from "@/components/ResultsPage/InterviewDetails";
 import OverviewTabData from "@/components/ResultsPage/OverviewTabData";
 import FeedbackTabData from "@/components/ResultsPage/FeedbackTabData";
 import InterviewNav from "@/components/interview/InterviewNav";
+import { useAuth } from "@/context/AuthContext";
 
 interface ResultsPageProps {
   params: {
@@ -23,6 +24,7 @@ export default function ResultsPage({ params }: ResultsPageProps) {
   const interviewId = unwrappedParams.id;
 
   const router = useRouter();
+  const { isAuthenticated, isLoading: authLoading } = useAuth();
   const [interview, setInterview] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -34,19 +36,15 @@ export default function ResultsPage({ params }: ResultsPageProps) {
       try {
         setLoading(true);
 
-        // get token from local storage
-        const token = localStorage.getItem("auth_token");
-
-        if (!token) {
+        // Check if user is authenticated
+        if (!isAuthenticated) {
           router.push("/login");
           return;
         }
 
         console.log(`Fetching results for interview: ${interviewId}`);
         const response = await fetch(`/api/interview/${interviewId}`, {
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
+          credentials: 'include', // Use session cookies instead of JWT
           // add cache: no-store to prevent chaching issue
           cache: "no-store",
         });
@@ -80,8 +78,15 @@ export default function ResultsPage({ params }: ResultsPageProps) {
       }
     };
 
-    fetchInterview();
-  }, [interviewId, router]);
+    // Only fetch if auth is loaded and user is authenticated
+    if (!authLoading) {
+      if (isAuthenticated) {
+        fetchInterview();
+      } else {
+        router.push("/login");
+      }
+    }
+  }, [interviewId, router, isAuthenticated, authLoading]);
 
   const getScoreColor = (score: number) => {
     if (score >= 80) return "text-green-500";
@@ -143,7 +148,7 @@ export default function ResultsPage({ params }: ResultsPageProps) {
       });
   };
 
-  if (loading) {
+  if (authLoading || loading) {
     return <Loader />;
   }
 

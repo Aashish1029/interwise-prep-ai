@@ -1,18 +1,30 @@
+import { logger } from "./logger";
+
 export const extractTextFromPDF = async (file: File): Promise<string> => {
   try {
     if (!file) {
-      console.warn("No PDF file provided");
+      logger.warn("No PDF file provided");
       return "";
     }
 
     if (!file.type || file.type !== "application/pdf") {
-      console.warn("File is not a PDF:", file.type);
+      logger.warn("File is not a PDF", { fileType: file.type });
       return "";
     }
 
-    return `PDF content from ${file.name} (${Math.round(file.size / 1024)} KB)`;
+    // TODO: Implement actual PDF text extraction using pdf-parse or similar
+    // For now, return placeholder text
+    const extractedText = `PDF content from ${file.name} (${Math.round(file.size / 1024)} KB)`;
+    
+    logger.info("PDF text extracted (placeholder)", { 
+      filename: file.name, 
+      size: file.size,
+      extractedLength: extractedText.length 
+    });
+    
+    return extractedText;
   } catch (error) {
-    console.error("Error extracting text from PDF:", error);
+    logger.error("Error extracting text from PDF", error, { filename: file?.name });
     return "";
   }
 };

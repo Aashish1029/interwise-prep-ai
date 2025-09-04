@@ -1,211 +1,181 @@
 import { NextRequest, NextResponse } from "next/server";
 import { connectDB } from "@/lib/mongodb";
 import Interview from "@/models/Interview";
-import { getUserIdFromToken } from "@/lib/auth";
+import { withAuth, withApiHandler } from "@/lib/api-wrapper";
 import { analyzeResponse } from "@/lib/gemini";
+import { logger } from "@/lib/logger";
+import { submitAnswerSchema, interviewParamsSchema, safeValidate } from "@/lib/validation";
+import { cache, getCacheKey, CACHE_DURATIONS } from "@/lib/performance";
 
 export async function POST(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
-  try {
-    const { id } = params;
-    console.log("Received request for interview:", id);
-
-    // connect to MongoDB
+  // Await params as required by Next.js 15+
+  const resolvedParams = await params;
+  
+  return withApiHandler(async (req: NextRequest, context: { params?: any; user?: any }) => {
+    const operation = 'Submit Answer';
+    const { user } = context;
+    logger.info(`${operation} started`, { userId: user.id });
+    
     try {
-      await connectDB();
-      console.log("MongoDB connected successfully");
-    } catch (dbError) {
-      console.error("MongoDB connection error:", dbError);
+      // Validate params
+      const paramsValidation = safeValidate(interviewParamsSchema, resolvedParams);
+    if (!paramsValidation.success) {
       return NextResponse.json(
-        {
-          message: "Database connection error",
-          error: "Failed to connect to database",
-        },
-        { status: 500 }
-      );
-    }
-
-    // get and validate token
-    const authHeader = request.headers.get("Authorization");
-    const token = authHeader?.startsWith("Bearer ")
-      ? authHeader.substring(7)
-      : null;
-
-    if (!token) {
-      console.log("No token provided");
-      return NextResponse.json({ message: "Unauthorized" }, { status: 401 });
-    }
-
-    // get user ID from token
-    let userId;
-    try {
-      userId = getUserIdFromToken(token);
-      console.log("User ID from token:", userId);
-    } catch (tokenError) {
-      console.error("Token verification error:", tokenError);
-      return NextResponse.json(
-        {
-          message: "Invalid or expired token",
-          error: "Authentication failed",
-        },
-        { status: 401 }
-      );
-    }
-
-    // get interview ID from params
-    const interviewId = id;
-    console.log("Looking for interview:", interviewId);
-
-    // parse request body
-    const { questionIndex, answer } = await request.json();
-    console.log("Received answer for question index:", questionIndex);
-
-    // validate request body
-    if (questionIndex === undefined || !answer) {
-      return NextResponse.json(
-        {
-          message: "Question index and answer are required",
-          received: { questionIndex, answer: answer ? "present" : "missing" },
-        },
+        { error: 'Invalid interview ID', details: paramsValidation.details },
         { status: 400 }
       );
     }
+    
+    const { id } = paramsValidation.data;
+    logger.debug('Processing interview answer', { interviewId: id, userId: user.id });
 
-    // find the interview
-    const interview = await Interview.findById(interviewId);
-    if (!interview) {
-      console.log("Interview not found:", interviewId);
+    // Parse and validate request body
+    const body = await request.json();
+    const bodyValidation = safeValidate(submitAnswerSchema, body);
+    if (!bodyValidation.success) {
       return NextResponse.json(
-        { message: "Interview not found" },
+        { error: 'Invalid request body', details: bodyValidation.details },
+        { status: 400 }
+      );
+    }
+    
+    const { questionIndex, answer } = bodyValidation.data;
+    logger.debug('Answer submission details', { questionIndex, answerLength: answer.length });
+
+    // Find the interview
+    const interview = await Interview.findById(id);
+    if (!interview) {
+      logger.warn('Interview not found', { interviewId: id, userId: user.id });
+      return NextResponse.json(
+        { error: 'Interview not found' },
         { status: 404 }
       );
     }
 
-    // verify that the interview belongs to the user
-    if (interview.user.toString() !== userId) {
-      console.log("Unauthorized access attempt:", {
-        userId,
-        interviewUserId: interview.user,
+    // Verify ownership
+    if (interview.user.toString() !== user.id) {
+      logger.warn('Unauthorized interview access attempt', {
+        interviewId: id,
+        userId: user.id,
+        ownerId: interview.user.toString()
       });
-      return NextResponse.json({ message: "Unauthorized" }, { status: 401 });
+      return NextResponse.json(
+        { error: 'Unauthorized access' },
+        { status: 403 }
+      );
     }
 
-    // check if the question index is valid
+    // Validate question index
     if (questionIndex < 0 || questionIndex >= interview.questions.length) {
+      logger.error('Invalid question index', {
+        questionIndex,
+        totalQuestions: interview.questions.length,
+        interviewId: id
+      });
       return NextResponse.json(
         {
-          message: "Invalid question index",
-          received: questionIndex,
-          validRange: `0 to ${interview.questions.length - 1}`,
+          error: 'Invalid question index',
+          details: {
+            provided: questionIndex,
+            validRange: `0 to ${interview.questions.length - 1}`
+          }
         },
         { status: 400 }
       );
     }
 
-    // analyze the answer using Gemini
+    // Analyze the answer using Gemini
+    const question = interview.questions[questionIndex].text;
+    logger.info('Starting answer analysis', { questionIndex, userId: user.id });
+    
+    let analysis;
     try {
-      console.log(
-        `Analyzing answer for question ${questionIndex}: "${answer.substring(
-          0,
-          50
-        )}..."`
-      );
-      const question = interview.questions[questionIndex].text;
-      const analysis = await analyzeResponse(question, answer);
-      console.log(`Analysis complete with score: ${analysis.score}`);
-
-      // update the interview with the answer and analysis
-      interview.questions[questionIndex].answer = answer;
-      interview.questions[questionIndex].analysis = analysis;
-
-      // calculate the current overall score based on answered questions
-      let totalScore = 0;
-      let answeredQuestions = 0;
-
-      for (const question of interview.questions) {
-        if (question.answer && question.analysis && question.analysis.score) {
-          totalScore += question.analysis.score;
-          answeredQuestions++;
-        }
-      }
-
-      // update the overall score
-      if (answeredQuestions > 0) {
-        interview.overallScore = Math.round(totalScore / answeredQuestions);
-      }
-
-      // save the updated interview
-      await interview.save();
-      console.log(
-        `Interview updated successfully for question: ${questionIndex}`
-      );
-
-      // return the updated interview data
-      return NextResponse.json(
-        {
-          message: "Answer submitted successfully",
-          analysis,
-          interview: {
-            _id: interview._id,
-            jobRole: interview.jobRole,
-            techStack: interview.techStack,
-            yearsOfExperience: interview.yearsOfExperience,
-            questions: interview.questions,
-            overallScore: interview.overallScore,
-            status: interview.status,
-            createdAt: interview.createdAt,
-          },
-        },
-        { status: 200 }
-      );
+      analysis = await analyzeResponse(question, answer);
+      logger.info('Answer analysis completed', {
+        questionIndex,
+        score: analysis.score,
+        userId: user.id
+      });
     } catch (analysisError) {
-      console.error("Error during answer analysis:", analysisError);
+      logger.error('Answer analysis failed', analysisError, {
+        questionIndex,
+        userId: user.id,
+        interviewId: id
+      });
       return NextResponse.json(
         {
-          message: "Error analyzing answer",
-          error:
-            analysisError instanceof Error
-              ? analysisError.message
-              : "Unknown analysis error",
+          error: 'Analysis service error',
+          message: 'Failed to analyze your answer. Please try again.',
         },
         { status: 500 }
       );
     }
-  } catch (error) {
-    console.error("Error in answer submission route:", error);
 
-    // check for specific error types
-    if (error instanceof Error) {
-      if (error.message.includes("GEMINI_API_KEY")) {
-        return NextResponse.json(
-          {
-            message: "AI analysis service configuration error",
-            error: "Gemini API key is not properly configured",
-          },
-          { status: 500 }
-        );
-      }
-      if (error.message.includes("MongoDB")) {
-        return NextResponse.json(
-          {
-            message: "Database error",
-            error: "Failed to connect to database",
-          },
-          { status: 500 }
-        );
+    // Update the interview with the answer and analysis
+    interview.questions[questionIndex].answer = answer;
+    interview.questions[questionIndex].analysis = analysis;
+
+    // Calculate the current overall score based on answered questions
+    let totalScore = 0;
+    let answeredQuestions = 0;
+
+    for (const q of interview.questions) {
+      if (q.answer && q.analysis && typeof q.analysis.score === 'number') {
+        totalScore += q.analysis.score;
+        answeredQuestions++;
       }
     }
 
-    // default error response
+    // Update the overall score
+    if (answeredQuestions > 0) {
+      interview.overallScore = Math.round(totalScore / answeredQuestions);
+    }
+
+    // Save the updated interview
+    await interview.save();
+    logger.info('Interview updated successfully', {
+      questionIndex,
+      answeredQuestions,
+      overallScore: interview.overallScore,
+      userId: user.id
+    });
+
+    // Clear cache for this interview
+    const cacheKey = getCacheKey.interview(id, user.id);
+    cache.delete(cacheKey);
+    
+    // Return the updated interview data
     return NextResponse.json(
       {
-        message: "Internal server error",
-        error:
-          error instanceof Error ? error.message : "Unknown error occurred",
+        message: 'Answer submitted successfully',
+        analysis,
+        interview: {
+          _id: interview._id,
+          jobRole: interview.jobRole,
+          techStack: interview.techStack,
+          yearsOfExperience: interview.yearsOfExperience,
+          questions: interview.questions,
+          overallScore: interview.overallScore,
+          status: interview.status,
+          createdAt: interview.createdAt,
+        },
+      },
+      { status: 200 }
+    );
+  } catch (error) {
+    logger.error(`${operation} failed`, error, { userId: user.id });
+    
+    // Return appropriate error response
+    return NextResponse.json(
+      {
+        error: 'Internal server error',
+        message: 'An unexpected error occurred. Please try again.',
       },
       { status: 500 }
     );
   }
+}, { requireAuth: true, rateLimit: 'api' })(request, { params: resolvedParams });
 }
