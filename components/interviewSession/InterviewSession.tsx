@@ -9,7 +9,15 @@ import {
 } from "./SessionTypes";
 import PrevNextBtn from "./PrevNextBtn";
 import RecordingBtn from "./RecordingBtn";
-import { Mic, Sparkles, Lightbulb, Zap, CheckCircle2 } from "lucide-react";
+import {
+  Mic,
+  Sparkles,
+  Lightbulb,
+  Zap,
+  CheckCircle2,
+  Camera,
+  CameraOff,
+} from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 
 export default function InterviewSession({
@@ -25,6 +33,9 @@ export default function InterviewSession({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [recordingTime, setRecordingTime] = useState(0);
+  const [isCameraEnabled, setIsCameraEnabled] = useState(false);
+  const [cameraError, setCameraError] = useState("");
+  const [cameraPermissionGranted, setCameraPermissionGranted] = useState(false);
 
   const webcamRef = useRef<Webcam>(null);
   const recognitionRef = useRef<ISpeechRecognition | null>(null);
@@ -82,32 +93,67 @@ export default function InterviewSession({
     }
   }, [currentIndex, interview]);
 
-  // Check microphone permission status on mount
+  // Check microphone and camera permissions on mount
   useEffect(() => {
-    const checkMicrophonePermission = async () => {
+    const checkMediaPermissions = async () => {
       try {
         // First check if browser supports getUserMedia
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-          setError('Your browser does not support microphone access. Please use Chrome, Firefox, or Edge.');
+          setError(
+            "Your browser does not support media access. Please use Chrome, Firefox, or Edge."
+          );
           return;
         }
 
-        const permissionStatus = await navigator.permissions.query({ name: 'microphone' as PermissionName });
-        console.log('Microphone permission status:', permissionStatus.state);
-        
-        if (permissionStatus.state === 'denied') {
-          setError('Microphone access is blocked. Please enable microphone permissions in your browser settings.');
-        } else if (permissionStatus.state === 'prompt') {
-          console.log('Microphone permission will be requested when needed');
-        } else if (permissionStatus.state === 'granted') {
-          console.log('Microphone permission already granted');
+        // Check microphone permission
+        try {
+          const micPermissionStatus = await navigator.permissions.query({
+            name: "microphone" as PermissionName,
+          });
+          console.log(
+            "Microphone permission status:",
+            micPermissionStatus.state
+          );
+
+          if (micPermissionStatus.state === "denied") {
+            setError(
+              "Microphone access is blocked. Please enable microphone permissions in your browser settings."
+            );
+          } else if (micPermissionStatus.state === "prompt") {
+            console.log("Microphone permission will be requested when needed");
+          } else if (micPermissionStatus.state === "granted") {
+            console.log("Microphone permission already granted");
+          }
+        } catch (error) {
+          console.log("Microphone permission check failed:", error);
+        }
+
+        // Check camera permission status (don't request yet)
+        try {
+          const cameraPermissionStatus = await navigator.permissions.query({
+            name: "camera" as PermissionName,
+          });
+          console.log("Camera permission status:", cameraPermissionStatus.state);
+          
+          if (cameraPermissionStatus.state === "granted") {
+            setCameraPermissionGranted(true);
+            console.log("Camera permission already granted");
+          } else if (cameraPermissionStatus.state === "denied") {
+            setCameraError("Camera access is blocked. Please enable camera permissions in your browser settings and refresh the page.");
+          } else {
+            console.log("Camera permission will be requested when user enables camera");
+          }
+        } catch (error) {
+          console.log("Camera permission check failed:", error);
         }
       } catch (error) {
-        console.log('Permission API not supported, will request permission when needed');
+        console.log(
+          "Permission API not supported, will request permissions when needed"
+        );
       }
     };
-    
-    checkMicrophonePermission();
+
+    checkMediaPermissions();
   }, []);
 
   // clean up speech recoginiton on unmount
@@ -136,44 +182,272 @@ export default function InterviewSession({
     startRecording();
   };
 
+  // Request camera permission
+  const requestCameraPermission = async (): Promise<boolean> => {
+    try {
+      console.log('🎥 Starting camera permission request...');
+      
+      // Check if browser supports getUserMedia
+      if (typeof window === 'undefined') {
+        console.error('❌ Not in browser environment');
+        setCameraError('Not in browser environment');
+        return false;
+      }
+
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        const errorMsg = 'Your browser does not support camera access. Please use Chrome, Firefox, or Edge.';
+        console.error('❌', errorMsg);
+        setCameraError(errorMsg);
+        return false;
+      }
+
+      // Skip permission status check and directly try getUserMedia
+      // The Permissions API can be unreliable and may show 'denied' even when user allowed access
+      console.log('🎥 Directly requesting camera access (skipping permission status check)...');
+      
+      const stream = await navigator.mediaDevices.getUserMedia({ 
+        video: {
+          width: { ideal: 640, min: 320 },
+          height: { ideal: 480, min: 240 },
+          facingMode: 'user'
+        }
+      });
+      
+      console.log('✅ Camera permission granted! Stream:', stream);
+      console.log('📊 Stream details:', {
+        active: stream.active,
+        tracks: stream.getVideoTracks().length,
+        trackLabels: stream.getVideoTracks().map(track => track.label)
+      });
+      
+      // Stop the stream immediately since we only need permission
+      stream.getTracks().forEach(track => {
+        console.log('🛑 Stopping track:', track.label);
+        track.stop();
+      });
+      
+      console.log('✅ Camera permission granted successfully');
+      setCameraPermissionGranted(true);
+      setCameraError('');
+      return true;
+    } catch (error: any) {
+      console.error('❌ Camera permission denied:', error);
+      console.error('❌ Error name:', error.name);
+      console.error('❌ Error message:', error.message);
+      console.error('❌ Error stack:', error.stack);
+      
+      setCameraPermissionGranted(false);
+      
+      let errorMessage = '';
+      
+      switch (error.name) {
+        case 'NotAllowedError':
+          errorMessage = `🚫 Camera access was denied!
+
+🔧 This usually means:
+1. You clicked "Block" when prompted for camera access
+2. Camera access is disabled in browser settings
+3. Your site is not trusted for camera access
+4. Server configuration is blocking camera access
+
+🛠️ Quick fixes to try:
+1. Refresh this page and click "Allow" when prompted
+2. Check for a camera icon (🎥) in your browser address bar
+3. Try opening this page in an incognito/private window
+4. Restart your browser and try again
+5. Check if camera works on other websites
+
+🌐 Browser: ${navigator.userAgent.split(' ').slice(-2).join(' ')}
+📍 URL: ${window.location.origin}
+🔒 Protocol: ${window.location.protocol}
+
+💡 Note: If this problem persists, the server configuration might be blocking camera access.`;
+          break;
+        case 'NotFoundError':
+          errorMessage = '📹 No camera detected. Please connect a camera to your device and refresh the page.';
+          break;
+        case 'NotReadableError':
+          errorMessage = '🔒 Camera is busy. Please close other apps using the camera (Zoom, Teams, Skype, etc.) and try again.';
+          break;
+        case 'OverconstrainedError':
+          errorMessage = '⚙️ Camera settings not supported. Your camera might not support the required resolution.';
+          break;
+        case 'SecurityError':
+          errorMessage = '🔐 Security error. Please ensure you are using HTTPS or localhost.';
+          break;
+        case 'AbortError':
+          errorMessage = '❌ Camera access was canceled. Please try again.';
+          break;
+        default:
+          errorMessage = `❓ Unknown camera error: ${error.message || 'Please check your camera settings and try again.'}`;
+      }
+      
+      console.error('❌ Final error message:', errorMessage);
+      setCameraError(errorMessage);
+      return false;
+    }
+  };
+
   // Request microphone permission first
   const requestMicrophonePermission = async (): Promise<boolean> => {
     try {
       // Check if browser supports getUserMedia
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        throw new Error('Your browser does not support microphone access. Please use Chrome, Firefox, or Edge.');
+        throw new Error(
+          "Your browser does not support microphone access. Please use Chrome, Firefox, or Edge."
+        );
       }
 
-      const stream = await navigator.mediaDevices.getUserMedia({ 
+      const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           echoCancellation: true,
           noiseSuppression: true,
-          autoGainControl: true
-        } 
+          autoGainControl: true,
+        },
       });
       // Stop the stream immediately since we only need permission
-      stream.getTracks().forEach(track => {
+      stream.getTracks().forEach((track) => {
         track.stop();
       });
-      console.log('Microphone permission granted successfully');
+      console.log("Microphone permission granted successfully");
       return true;
     } catch (error: any) {
-      console.error('Microphone permission denied:', error);
-      
-      let errorMessage = 'Microphone access denied. ';
-      if (error.name === 'NotAllowedError') {
-        errorMessage += 'Please click "Allow" when prompted for microphone access, or check your browser settings.';
-      } else if (error.name === 'NotFoundError') {
-        errorMessage += 'No microphone found. Please connect a microphone and try again.';
-      } else if (error.name === 'NotReadableError') {
-        errorMessage += 'Microphone is already in use by another application.';
+      console.error("Microphone permission denied:", error);
+
+      let errorMessage = "Microphone access denied. ";
+      if (error.name === "NotAllowedError") {
+        errorMessage +=
+          'Please click "Allow" when prompted for microphone access, or check your browser settings.';
+      } else if (error.name === "NotFoundError") {
+        errorMessage +=
+          "No microphone found. Please connect a microphone and try again.";
+      } else if (error.name === "NotReadableError") {
+        errorMessage += "Microphone is already in use by another application.";
       } else {
-        errorMessage += error.message || 'Unknown error occurred.';
+        errorMessage += error.message || "Unknown error occurred.";
       }
-      
+
       setError(errorMessage);
       return false;
     }
+  };
+
+  // Simple camera test without constraints
+  const testBasicCamera = async (): Promise<boolean> => {
+    try {
+      console.log('🟢 Testing basic camera access (no constraints)...');
+      const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+      console.log('✅ Basic camera test successful!', stream);
+      stream.getTracks().forEach(track => track.stop());
+      return true;
+    } catch (error: any) {
+      console.error('❌ Basic camera test failed:', error);
+      return false;
+    }
+  };
+
+  // Helper function to get browser-specific instructions
+  const getBrowserInstructions = () => {
+    if (typeof window === 'undefined') return 'Unknown browser';
+    
+    const userAgent = navigator.userAgent;
+    const isLocalhost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+    const protocol = window.location.protocol;
+    
+    let instructions = '';
+    
+    if (userAgent.includes('Chrome')) {
+      instructions = `Chrome Instructions:
+1. Look for camera icon (🎥) in address bar
+2. Click it and select "Allow"
+3. Or go to: Settings > Privacy and security > Site settings > Camera
+4. Find "${window.location.origin}" and set to "Allow"
+5. Refresh this page`;
+    } else if (userAgent.includes('Firefox')) {
+      instructions = `Firefox Instructions:
+1. Click the shield/lock icon in address bar
+2. Look for "Camera" permission
+3. Change from "Blocked" to "Allow"
+4. Refresh this page`;
+    } else if (userAgent.includes('Edge')) {
+      instructions = `Edge Instructions:
+1. Look for camera icon in address bar
+2. Click it and select "Allow"
+3. Or go to: Settings > Site permissions > Camera
+4. Add "${window.location.origin}" to allow list
+5. Refresh this page`;
+    } else {
+      instructions = `Browser Instructions:
+1. Look for camera/permission icon in address bar
+2. Click it and allow camera access
+3. Check browser settings for camera permissions
+4. Refresh this page`;
+    }
+    
+    if (protocol !== 'https:' && !isLocalhost) {
+      instructions += '\n\n⚠️ IMPORTANT: Camera access requires HTTPS. You may need to use a secure connection.';
+    }
+    
+    return instructions;
+  };
+
+  // Toggle camera on/off
+  const toggleCamera = async () => {
+    console.log('🔄 Toggle camera clicked. Current state:', { isCameraEnabled, cameraPermissionGranted });
+    
+    if (!isCameraEnabled) {
+      console.log('🟢 Attempting to turn camera ON...');
+      // When turning camera on, request permission first
+      const hasPermission = await requestCameraPermission();
+      console.log('📋 Permission result:', hasPermission);
+      
+      if (hasPermission) {
+        setIsCameraEnabled(true);
+        console.log('✅ Camera enabled successfully');
+      } else {
+        console.error('❌ Failed to enable camera due to permission denial');
+      }
+    } else {
+      console.log('🔴 Turning camera OFF...');
+      // When turning camera off, just disable it
+      setIsCameraEnabled(false);
+      setCameraPermissionGranted(false);
+      console.log('✅ Camera disabled successfully');
+    }
+  };
+
+  // Handle webcam success
+  const handleWebcamUserMedia = (stream: MediaStream) => {
+    console.log('Webcam loaded successfully');
+    setCameraPermissionGranted(true);
+    setCameraError('');
+  };
+
+  // Handle webcam errors
+  const handleWebcamError = (error: string | DOMException) => {
+    console.error("Webcam error:", error);
+    setCameraPermissionGranted(false);
+    
+    let errorMessage = "Camera error: ";
+
+    if (typeof error === "string") {
+      errorMessage += error;
+    } else if (error.name === "NotAllowedError") {
+      errorMessage +=
+        "Camera access denied. Please allow camera access and refresh the page.";
+    } else if (error.name === "NotFoundError") {
+      errorMessage +=
+        "No camera found. Please connect a camera and refresh the page.";
+    } else if (error.name === "NotReadableError") {
+      errorMessage += "Camera is already in use by another application. Please close other apps using the camera and refresh the page.";
+    } else if (error.name === "OverconstrainedError") {
+      errorMessage += "Camera constraints not supported. Please try a different camera.";
+    } else {
+      errorMessage += error.message || "Unknown camera error occurred.";
+    }
+
+    setCameraError(errorMessage);
+    console.log(errorMessage);
   };
 
   const startRecording = async () => {
@@ -188,13 +462,14 @@ export default function InterviewSession({
       }
 
       // Check if we're in the browser environment
-      if (typeof window === 'undefined') {
+      if (typeof window === "undefined") {
         setError("Speech recognition is only available in the browser.");
         return;
       }
 
       const SpeechRecognition =
-        (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+        (window as any).SpeechRecognition ||
+        (window as any).webkitSpeechRecognition;
       if (!SpeechRecognition) {
         setError(
           "Speech Recognition is not supported in your browser. Try using Chrome or Edge."
@@ -248,34 +523,41 @@ export default function InterviewSession({
 
       recognition.onerror = (event: ISpeechRecognitionErrorEvent) => {
         console.error("Speech recognition error:", event.error);
-        
+
         let errorMessage = "Speech recognition error: ";
         switch (event.error) {
-          case 'not-allowed':
-            errorMessage = "Microphone access denied. Please allow microphone access in your browser and try again. You may need to refresh the page after granting permission.";
+          case "not-allowed":
+            errorMessage =
+              "Microphone access denied. Please allow microphone access in your browser and try again. You may need to refresh the page after granting permission.";
             break;
-          case 'no-speech':
-            errorMessage = "No speech detected. Please speak clearly into your microphone and try again.";
+          case "no-speech":
+            errorMessage =
+              "No speech detected. Please speak clearly into your microphone and try again.";
             break;
-          case 'audio-capture':
-            errorMessage = "Audio capture failed. Please check your microphone connection and ensure it's not being used by another application.";
+          case "audio-capture":
+            errorMessage =
+              "Audio capture failed. Please check your microphone connection and ensure it's not being used by another application.";
             break;
-          case 'network':
-            errorMessage = "Network error occurred. Please check your internet connection and try again.";
+          case "network":
+            errorMessage =
+              "Network error occurred. Please check your internet connection and try again.";
             break;
-          case 'aborted':
+          case "aborted":
             errorMessage = "Speech recognition was aborted. Please try again.";
             break;
-          case 'service-not-allowed':
-            errorMessage = "Speech recognition service is not allowed. Please enable it in your browser settings.";
+          case "service-not-allowed":
+            errorMessage =
+              "Speech recognition service is not allowed. Please enable it in your browser settings.";
             break;
-          case 'language-not-supported':
-            errorMessage = "Language not supported. Please ensure your browser supports English speech recognition.";
+          case "language-not-supported":
+            errorMessage =
+              "Language not supported. Please ensure your browser supports English speech recognition.";
             break;
           default:
-            errorMessage += event.error + ". Please try again or use the text input instead.";
+            errorMessage +=
+              event.error + ". Please try again or use the text input instead.";
         }
-        
+
         setError(errorMessage);
         stopRecording();
       };
@@ -395,7 +677,7 @@ export default function InterviewSession({
         headers: {
           "Content-Type": "application/json",
         },
-        credentials: 'include', // Use session cookies
+        credentials: "include", // Use session cookies
         body: JSON.stringify({
           questionIndex: currentIndex,
           answer: trimmedAnswer,
@@ -452,7 +734,7 @@ export default function InterviewSession({
         headers: {
           "Content-Type": "application/json",
         },
-        credentials: 'include', // Use session cookies
+        credentials: "include", // Use session cookies
         body: JSON.stringify({
           questionIndex: currentIndex,
           answer: trimmedAnswer,
@@ -502,7 +784,7 @@ export default function InterviewSession({
             `/api/interview/${interview._id}/complete`,
             {
               method: "POST",
-              credentials: 'include', // Use session cookies
+              credentials: "include", // Use session cookies
             }
           );
 
@@ -594,32 +876,89 @@ export default function InterviewSession({
           <div className="bg-gradient-to-r from-[#b87a9c]/20 to-transparent p-6">
             <h1 className="flex items-center gap-2 text-xl font-semibold text-white">
               <span className="h-5 w-1 bg-[#b87a9c] rounded-full"></span>
-              Voice Response
+              Camera & Voice
             </h1>
           </div>
 
           <div className="w-full p-6">
             <div className="relative">
-              <Webcam
-                audio={false}
-                ref={webcamRef}
-                className="rounded-lg w-full h-[200px] shadow-md bg-zinc-900"
-                videoConstraints={{
-                  width: 560,
-                  height: 300,
-                  facingMode: "user",
-                }}
-              />
+              {isCameraEnabled ? (
+                <>
+                  {cameraPermissionGranted ? (
+                    <Webcam
+                      audio={false}
+                      ref={webcamRef}
+                      className="rounded-lg w-full h-[200px] shadow-md bg-zinc-900"
+                      videoConstraints={{
+                        width: 640,
+                        height: 480,
+                        facingMode: "user",
+                      }}
+                      onUserMedia={handleWebcamUserMedia}
+                      onUserMediaError={handleWebcamError}
+                      screenshotFormat="image/jpeg"
+                      screenshotQuality={0.8}
+                    />
+                  ) : (
+                    <div className="rounded-lg w-full h-[200px] shadow-md bg-zinc-900 flex items-center justify-center">
+                      <div className="text-center text-zinc-400">
+                        <Camera className="w-12 h-12 mx-auto mb-2 opacity-50" />
+                        <p className="text-sm mb-2">Camera permission needed</p>
+                        <button
+                          onClick={requestCameraPermission}
+                          className="text-xs bg-[#b87a9c] hover:bg-[#a06a8c] text-white px-3 py-1 rounded-full transition-all"
+                        >
+                          Enable Camera
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                  {cameraPermissionGranted && (
+                    <div className="absolute bottom-2 left-2 flex items-center gap-1 px-2 py-1 text-xs text-white bg-black/50 rounded-full">
+                      <div className="w-2 h-2 bg-green-400 rounded-full animate-pulse"></div>
+                      <span>LIVE</span>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="rounded-lg w-full h-[200px] shadow-md bg-zinc-900 flex items-center justify-center">
+                  <div className="text-center text-zinc-400">
+                    <CameraOff className="w-12 h-12 mx-auto mb-2 opacity-50" />
+                    <p className="text-sm mb-2">Camera is turned off</p>
+                    <p className="text-xs text-gray-500 mb-3">Click the "ON" button above to enable camera</p>
+                    <button
+                      onClick={toggleCamera}
+                      className="text-xs bg-[#b87a9c] hover:bg-[#a06a8c] text-white px-4 py-2 rounded-full transition-all"
+                    >
+                      🎥 Enable Camera
+                    </button>
+                  </div>
+                </div>
+              )}
               {isRecording && (
                 <div className="absolute flex items-center px-2 py-1 text-xs text-white bg-red-500 rounded-full top-3 right-3">
                   <span className="inline-block w-2 h-2 mr-1 bg-white rounded-full animate-pulse"></span>
                   REC {formatTime(recordingTime)}
                 </div>
               )}
+              {/* Camera toggle button */}
+              <button
+                onClick={toggleCamera}
+                className="absolute top-2 left-2 flex items-center gap-1 px-2 py-1 text-xs text-white bg-black/50 hover:bg-black/70 rounded-full transition-all"
+                title={isCameraEnabled ? "Turn off camera" : "Turn on camera"}
+              >
+                {isCameraEnabled ? (
+                  <Camera className="w-3 h-3" />
+                ) : (
+                  <CameraOff className="w-3 h-3" />
+                )}
+                <span>{isCameraEnabled ? "ON" : "OFF"}</span>
+              </button>
             </div>
             <div className="flex gap-2 mt-3">
+              <Camera className="w-5 text-[#b87a9c]" />
               <Mic className="w-5 text-[#b87a9c]" />
-              <span>Audio Input</span>
+              <span>Video & Audio Input</span>
             </div>
 
             <RecordingBtn
@@ -637,19 +976,164 @@ export default function InterviewSession({
                 ? "Speak clearly into your microphone. Your speech will be transcribed automatically."
                 : "Click the button above to start recording your answer. Make sure to allow microphone access when prompted."}
             </div>
-            
+
             {error && (
               <div className="mt-3 p-3 text-sm text-red-400 bg-red-900/20 border border-red-700/30 rounded-lg">
                 <div className="font-medium mb-1">⚠️ Recording Issue</div>
                 <div>{error}</div>
-                {error.includes('denied') || error.includes('not-allowed') && (
-                  <div className="mt-2 text-xs text-gray-400">
-                    <strong>How to fix:</strong>
-                    <br />• Click the microphone icon in your browser's address bar
-                    <br />• Select "Allow" for microphone access
-                    <br />• Refresh the page and try again
-                  </div>
-                )}
+                {error.includes("denied") ||
+                  (error.includes("not-allowed") && (
+                    <div className="mt-2 text-xs text-gray-400">
+                      <strong>How to fix:</strong>
+                      <br />• Click the microphone icon in your browser's
+                      address bar
+                      <br />• Select "Allow" for microphone access
+                      <br />• Refresh the page and try again
+                    </div>
+                  ))}
+              </div>
+            )}
+
+            {cameraError && (
+              <div className="mt-3 p-3 text-sm text-yellow-400 bg-yellow-900/20 border border-yellow-700/30 rounded-lg">
+                <div className="font-medium mb-1">📹 Camera Issue</div>
+                <div className="whitespace-pre-line">{cameraError}</div>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <button
+                    onClick={async () => {
+                      console.log('🔄 Retrying camera permission...');
+                      setCameraError('');
+                      const success = await requestCameraPermission();
+                      if (success) {
+                        alert('✅ Camera access granted! You can now enable the camera.');
+                      }
+                    }}
+                    className="text-xs bg-yellow-600 hover:bg-yellow-700 text-white px-3 py-1 rounded-full transition-all"
+                  >
+                    Retry Camera
+                  </button>
+                  <button
+                    onClick={() => {
+                      // Try to reset camera state completely
+                      setCameraError('');
+                      setCameraPermissionGranted(false);
+                      setIsCameraEnabled(false);
+                      console.log('📋 Camera state reset');
+                    }}
+                    className="text-xs bg-orange-600 hover:bg-orange-700 text-white px-3 py-1 rounded-full transition-all"
+                  >
+                    Reset Camera
+                  </button>
+                  <button
+                    onClick={() => {
+                      window.open('https://support.google.com/chrome/answer/2693767?hl=en', '_blank');
+                    }}
+                    className="text-xs bg-blue-600 hover:bg-blue-700 text-white px-3 py-1 rounded-full transition-all"
+                  >
+                    Camera Help
+                  </button>
+                  <button
+                    onClick={() => {
+                      alert(getBrowserInstructions());
+                    }}
+                    className="text-xs bg-green-600 hover:bg-green-700 text-white px-3 py-1 rounded-full transition-all"
+                  >
+                    Browser Help
+                  </button>
+                  <button
+                    onClick={() => setCameraError('')}
+                    className="text-xs bg-gray-600 hover:bg-gray-700 text-white px-3 py-1 rounded-full transition-all"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Debug info for camera issues */}
+            {(cameraError || !cameraPermissionGranted) && (
+              <div className="mt-3 p-3 text-xs text-blue-400 bg-blue-900/20 border border-blue-700/30 rounded-lg">
+                <div className="font-medium mb-2">🔧 Camera Debug Info</div>
+                <div className="space-y-1">
+                  <div>Camera Enabled: {isCameraEnabled ? '✅' : '❌'}</div>
+                  <div>Permission Granted: {cameraPermissionGranted ? '✅' : '❌'}</div>
+                  <div>Browser: {typeof window !== 'undefined' ? navigator.userAgent.split(' ').slice(-2).join(' ') : 'Unknown'}</div>
+                  <div>HTTPS: {typeof window !== 'undefined' ? (location.protocol === 'https:' ? '✅' : '❌') : 'Unknown'}</div>
+                  <div>MediaDevices Support: {typeof window !== 'undefined' && navigator.mediaDevices ? '✅' : '❌'}</div>
+                </div>
+                <div className="mt-2 flex gap-2">
+                  <button
+                    onClick={async () => {
+                      console.clear();
+                      console.log('🔍 Manual camera test starting...');
+                      
+                      // First try a simple camera test
+                      try {
+                        console.log('🧨 Testing camera capabilities...');
+                        const devices = await navigator.mediaDevices.enumerateDevices();
+                        const videoDevices = devices.filter(device => device.kind === 'videoinput');
+                        console.log('📹 Video devices found:', videoDevices.length, videoDevices);
+                        
+                        if (videoDevices.length === 0) {
+                          console.error('❌ No video devices found!');
+                          setCameraError('📹 No camera devices detected on your system.');
+                          return;
+                        }
+                        
+                        console.log('🎥 Attempting direct camera access...');
+                        const stream = await navigator.mediaDevices.getUserMedia({
+                          video: { 
+                            deviceId: videoDevices[0].deviceId ? { exact: videoDevices[0].deviceId } : undefined,
+                            width: { ideal: 640 },
+                            height: { ideal: 480 }
+                          }
+                        });
+                        
+                        console.log('✅ SUCCESS! Camera test passed:', stream);
+                        stream.getTracks().forEach(track => track.stop());
+                        setCameraPermissionGranted(true);
+                        setCameraError('');
+                        alert('✅ Camera test successful! Your camera is working properly.');
+                      } catch (testError: any) {
+                        console.error('❌ Camera test failed:', testError);
+                        setCameraError(`🔴 Camera test failed: ${testError.name} - ${testError.message}`);
+                      }
+                    }}
+                    className="text-xs bg-blue-600 hover:bg-blue-700 text-white px-3 py-1 rounded-full transition-all"
+                  >
+                    Advanced Test
+                  </button>
+                  <button
+                    onClick={async () => {
+                      console.clear();
+                      console.log('🔍 Testing basic camera...');
+                      const basicSuccess = await testBasicCamera();
+                      if (basicSuccess) {
+                        console.log('🎥 Basic camera works, trying full permission...');
+                        await requestCameraPermission();
+                      } else {
+                        console.error('❌ Basic camera test failed');
+                      }
+                    }}
+                    className="text-xs bg-purple-600 hover:bg-purple-700 text-white px-3 py-1 rounded-full transition-all"
+                  >
+                    Simple Test
+                  </button>
+                  <button
+                    onClick={() => {
+                      console.clear();
+                      console.log('📊 Browser capabilities:');
+                      console.log('- MediaDevices:', !!navigator.mediaDevices);
+                      console.log('- getUserMedia:', !!navigator.mediaDevices?.getUserMedia);
+                      console.log('- Permissions API:', !!navigator.permissions);
+                      console.log('- Protocol:', location.protocol);
+                      console.log('- User Agent:', navigator.userAgent);
+                    }}
+                    className="text-xs bg-gray-600 hover:bg-gray-700 text-white px-3 py-1 rounded-full transition-all"
+                  >
+                    Log Info
+                  </button>
+                </div>
               </div>
             )}
 
